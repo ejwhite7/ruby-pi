@@ -6,6 +6,8 @@
 # decides to invoke a tool, it returns one or more ToolCall objects describing
 # which function to call and with what arguments.
 
+require "json"
+
 module RubyPi
   module LLM
     # A tool call extracted from an LLM response. Contains the unique call ID,
