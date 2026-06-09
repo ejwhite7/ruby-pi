@@ -41,7 +41,11 @@ RubyPi::Tools             Tool definition and execution
   +-- Result              Execution outcome (value or error + timing)
 
 RubyPi::Agent             Think-act-observe loop
-  +-- Result              Agent run outcome (output, messages, iterations)
+  |-- Core                Public API: run/continue, extensions, event subscription
+  |-- Loop                The think-act-observe cycle itself
+  |-- State               Mutable run state (messages, iteration, hooks)
+  |-- Events              EVENTS list + EventEmitter
+  +-- Result              Agent run outcome (output, messages, turns)
 
 RubyPi::Context           Conversation context management
   |-- Compaction          Truncate/summarize to fit token limits
@@ -59,7 +63,7 @@ RubyPi::Extensions        Hook system for agent events
 lib/
   ruby_pi.rb                          # Entry point, requires everything, LLM.model factory
   ruby_pi/
-    version.rb                        # RubyPi::VERSION = "0.1.0"
+    version.rb                        # RubyPi::VERSION (single source of truth; see CHANGELOG.md)
     configuration.rb                  # RubyPi::Configuration (API keys, retries, defaults)
     errors.rb                         # Error hierarchy (ApiError, AuthenticationError, etc.)
     llm/
@@ -79,8 +83,11 @@ lib/
       executor.rb                     # Parallel/sequential Executor
       result.rb                       # Execution Result
     agent/
-      agent.rb                        # RubyPi::Agent (think-act-observe loop)
-      result.rb                       # Agent::Result (output, messages, iterations)
+      core.rb                         # Agent::Core — public API (run, continue, use, on)
+      loop.rb                         # Agent::Loop — the think-act-observe cycle
+      state.rb                        # Agent::State — messages, iteration counter, hooks
+      events.rb                       # EVENTS constant + EventEmitter
+      result.rb                       # Agent::Result (output, messages, turns)
     context/
       compaction.rb                   # Context::Compaction
       transform.rb                    # Context::Transform
@@ -90,8 +97,10 @@ lib/
 spec/
   spec_helper.rb                      # RSpec + WebMock setup
   ruby_pi/
+    agent/                            # Unit tests for core, loop, state, events, result
     llm/                              # Unit tests for each LLM provider
     tools/                            # Unit tests for tools, registry, executor
+    fixes/                            # Regression specs pinned to review-round fixes
   integration/
     agent_integration_spec.rb         # End-to-end agent loop tests
 ```
@@ -188,17 +197,18 @@ The callable receives the `Agent::State` object and can mutate it (typically app
 ## Adding a New Extension
 
 1. Subclass `RubyPi::Extensions::Base`
-2. Use `on_event :event_name do |event| ... end` to subscribe to events
+2. Use `on_event :event_name do |data, agent| ... end` to subscribe to events
+   (handlers receive the event payload hash and the agent instance)
 3. Available events: `:turn_start`, `:turn_end`, `:text_delta`, `:tool_call_delta`, `:tool_execution_start`, `:tool_execution_end`, `:agent_end`, `:error`, `:compaction`, `:provider_fallback`
    Note: `:before_tool_call` and `:after_tool_call` are constructor hooks (Procs on Agent::Core), not subscribable events.
 4. Register the extension: `agent.use(MyExtension)` (pass the CLASS, not an instance)
 
 ```ruby
 class MyExtension < RubyPi::Extensions::Base
-  on_event :agent_end do |event|
+  on_event :agent_end do |data, agent|
     # The :agent_end payload is { result:, success: }; the iteration count
     # lives on the Result object as `turns`.
-    puts "Agent finished after #{event[:result].turns} turns"
+    puts "Agent finished after #{data[:result].turns} turns"
   end
 end
 ```

@@ -1,10 +1,11 @@
 PATH
   remote: .
   specs:
-    ruby-pi (0.1.7)
+    ruby-pi (0.1.8)
       concurrent-ruby (~> 1.2)
       faraday (~> 2.0)
       faraday-net_http (~> 3.0)
+      json (>= 2.0)
 
 GEM
   remote: https://rubygems.org/

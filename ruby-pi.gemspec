@@ -51,6 +51,10 @@ Gem::Specification.new do |spec|
   # Issue #20: Removed arbitrary < 3.4 upper bound — no known incompatibility.
   spec.add_dependency "faraday-net_http", "~> 3.0"
   spec.add_dependency "concurrent-ruby",  "~> 1.2"
+  # JSON.parse/JSON.generate are used directly throughout the providers and
+  # agent loop. Declare it explicitly rather than relying on Faraday's
+  # transitive dependency (which could drop it) or the default-gem status.
+  spec.add_dependency "json",             ">= 2.0"
 
   # Development dependencies
   spec.add_development_dependency "rspec",   "~> 3.12"

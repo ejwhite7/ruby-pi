@@ -94,7 +94,7 @@ module RubyPi
           # 3 retries + 1 initial = 4 total attempts. Previously used `< @max_retries`
           # which was off-by-one (only 2 retries with max_retries: 3).
           if attempt <= @max_retries
-            delay = calculate_backoff(attempt)
+            delay = retry_delay_for(e, attempt)
             log_retry(attempt, delay, e)
             sleep(delay)
             retry
@@ -134,6 +134,29 @@ module RubyPi
       # @return [RubyPi::LLM::Response]
       def perform_complete(messages:, tools:, stream:, &block)
         raise RubyPi::AbstractMethodError, :perform_complete
+      end
+
+      # Maximum delay (seconds) honored from a server-provided Retry-After
+      # header. Caps pathological or misconfigured server values so a single
+      # 429 cannot stall the client indefinitely.
+      RETRY_AFTER_CEILING = 60.0
+
+      # Picks the delay before the next retry. A server-provided Retry-After
+      # on a 429 takes precedence over the local exponential backoff: the
+      # server knows its own cooldown window, and retrying earlier just burns
+      # the retry budget against guaranteed 429s. Retry-After parsed from an
+      # HTTP-date (rather than delta-seconds) arrives as 0.0 and falls through
+      # to the computed backoff.
+      #
+      # @param error [Exception] the error that triggered the retry
+      # @param attempt [Integer] the current attempt number (1-based)
+      # @return [Float] delay in seconds
+      def retry_delay_for(error, attempt)
+        if error.is_a?(RubyPi::RateLimitError) && error.retry_after&.positive?
+          [error.retry_after, RETRY_AFTER_CEILING].min
+        else
+          calculate_backoff(attempt)
+        end
       end
 
       # Calculates the backoff delay for a given retry attempt using
