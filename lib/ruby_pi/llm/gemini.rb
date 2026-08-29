@@ -301,19 +301,58 @@ module RubyPi
         usage_data = {}
         finish_reason = nil
 
-        # Buffer for incomplete SSE lines across on_data chunks. Faraday's
-        # on_data callback delivers raw bytes as they arrive from the network,
-        # which may split SSE events mid-line. We accumulate a line buffer and
-        # process complete lines incrementally so that deltas reach the caller
-        # as soon as each SSE event is fully received.
-        # BINARY buffer: chunks arrive as ASCII-8BIT and may end mid-way
-        # through a multi-byte UTF-8 character; appending such a chunk to a
-        # UTF-8 buffer holding non-ASCII text raises
-        # Encoding::CompatibilityError. Complete lines are re-encoded to
-        # UTF-8 (and scrubbed) before parsing.
-        sse_buffer = (+"").force_encoding(Encoding::BINARY)
+        sse_parser = SSEParser.new(provider: provider_name)
+        stream_completed = false
         response_status = nil
         error_body = (+"").force_encoding(Encoding::BINARY)
+
+        process_payload = proc do |data_str|
+          next if data_str == "[DONE]"
+
+          data = sse_parser.parse_json(data_str)
+          block_reason = data.dig("promptFeedback", "blockReason")
+          if block_reason && !block_reason.to_s.empty?
+            stream_completed = true
+            finish_reason = block_reason.to_s.downcase
+          end
+
+          candidates = data["candidates"] || []
+          candidate = candidates.first
+          next unless candidate
+
+          parts = candidate.dig("content", "parts") || []
+          parts.each do |part|
+            if part.key?("text")
+              text_chunk = part["text"]
+              append_stream_data!(accumulated_text, text_chunk, limit: MAX_STREAM_OUTPUT_BYTES, label: "stream output")
+              block.call(StreamEvent.new(type: :text_delta, data: text_chunk))
+            elsif part.key?("functionCall")
+              fc = part["functionCall"]
+              tool_call = ToolCall.new(
+                id: "gemini_#{SecureRandom.hex(8)}",
+                name: fc["name"],
+                arguments: fc["args"] || {}
+              )
+              accumulated_tool_calls << tool_call
+              enforce_stream_tool_call_limit!(accumulated_tool_calls.size)
+              block.call(StreamEvent.new(type: :tool_call_delta, data: tool_call.to_h))
+            end
+          end
+
+          if candidate["finishReason"] && !candidate["finishReason"].to_s.empty?
+            finish_reason = candidate["finishReason"].to_s.downcase
+            stream_completed = true
+          end
+
+          if data.key?("usageMetadata")
+            meta = data["usageMetadata"]
+            usage_data = {
+              prompt_tokens: meta["promptTokenCount"],
+              completion_tokens: meta["candidatesTokenCount"],
+              total_tokens: meta["totalTokenCount"]
+            }
+          end
+        end
 
         response = with_transport_errors do
           conn.post(url) do |req|
@@ -330,77 +369,11 @@ module RubyPi
             # If the HTTP status indicates an error, accumulate the body for
             # the error handler instead of parsing it as SSE events.
             if response_status && response_status >= 400
-              error_body << chunk.b
+              append_error_body(error_body, chunk)
               next
             end
 
-            sse_buffer << chunk.b
-            # Process all complete lines in the buffer. A complete line holds
-            # complete UTF-8 sequences (multi-byte characters split across
-            # chunks are repaired by the buffering), so re-encode it to UTF-8
-            # here; scrub guards against a server sending invalid bytes.
-            while (line_end = sse_buffer.index("\n"))
-              line = sse_buffer.slice!(0, line_end + 1).force_encoding(Encoding::UTF_8).scrub.strip
-              next if line.empty?
-              next unless line.start_with?("data: ")
-
-              data_str = line.sub(/\Adata: /, "")
-              next if data_str == "[DONE]"
-
-              begin
-                data = JSON.parse(data_str)
-              rescue JSON::ParserError
-                next
-              end
-
-              # Process this SSE event
-              candidates = data.dig("candidates") || []
-              candidate = candidates.first
-              next unless candidate
-
-              parts = candidate.dig("content", "parts") || []
-              parts.each do |part|
-                if part.key?("text")
-                  text_chunk = part["text"]
-                  accumulated_text << text_chunk
-                  block.call(StreamEvent.new(type: :text_delta, data: text_chunk))
-                elsif part.key?("functionCall")
-                  fc = part["functionCall"]
-                  tool_call = ToolCall.new(
-                    # Generate a globally-unique ID per tool call. A simple
-                    # length-based counter ("gemini_0", "gemini_1") collides
-                    # across turns since each response restarts numbering at
-                    # 0, breaking any caller that uses ID as a hash key for
-                    # observability or result correlation.
-                    id: "gemini_#{SecureRandom.hex(8)}",
-                    name: fc["name"],
-                    arguments: fc["args"] || {}
-                  )
-                  accumulated_tool_calls << tool_call
-                  block.call(StreamEvent.new(type: :tool_call_delta, data: tool_call.to_h))
-                end
-              end
-
-              # Parse the actual finish reason from the streaming response
-              # instead of hardcoding "stop". Gemini sends finishReason in
-              # the candidate object (e.g., "STOP", "MAX_TOKENS", "SAFETY").
-              # Coerce via to_s before downcase so a non-String payload can
-              # never raise NoMethodError mid-stream (mirrors the &.to_s in
-              # the non-streaming parse path).
-              if candidate["finishReason"]
-                finish_reason = candidate["finishReason"].to_s.downcase
-              end
-
-              # Capture usage metadata if present
-              if data.key?("usageMetadata")
-                meta = data["usageMetadata"]
-                usage_data = {
-                  prompt_tokens: meta["promptTokenCount"],
-                  completion_tokens: meta["candidatesTokenCount"],
-                  total_tokens: meta["totalTokenCount"]
-                }
-              end
-            end
+            sse_parser.feed(chunk, &process_payload)
           end
           end # conn.post
         end # with_transport_errors
@@ -413,6 +386,15 @@ module RubyPi
           handle_error_response(response, override_body: error_body_str)
         end
 
+        sse_parser.finish(&process_payload)
+
+        unless stream_completed
+          raise RubyPi::StreamingProtocolError.new(
+            "gemini stream ended before a finish reason",
+            status_code: nil
+          )
+        end
+
         # Signal completion
         block.call(StreamEvent.new(type: :done))
 
@@ -420,7 +402,7 @@ module RubyPi
           content: accumulated_text.empty? ? nil : accumulated_text,
           tool_calls: accumulated_tool_calls,
           usage: usage_data,
-          finish_reason: finish_reason || "stop"
+          finish_reason: finish_reason
         )
       end
 

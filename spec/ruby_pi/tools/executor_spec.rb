@@ -27,7 +27,7 @@ RSpec.describe RubyPi::Tools::Executor do
       name: "slow_tool",
       description: "Takes a while",
       category: :test
-    ) { |_| sleep(5); { message: "slow" } }
+    ) { |_| sleep(0.2); { message: "slow" } }
   end
 
   let(:error_tool) do

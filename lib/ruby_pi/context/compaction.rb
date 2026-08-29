@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "json"
+
 # lib/ruby_pi/context/compaction.rb
 #
 # RubyPi::Context::Compaction — Token estimation and context window management.
@@ -28,6 +30,7 @@ module RubyPi
       # Average characters per token — a rough heuristic that avoids the need
       # for provider-specific tokenizers. Errs on the conservative side.
       CHARS_PER_TOKEN = 4
+      SUMMARY_METADATA_LIMIT = 16_384
 
       # @return [Integer] the token threshold above which compaction triggers
       attr_reader :max_tokens
@@ -160,6 +163,8 @@ module RubyPi
 
         messages.each do |msg|
           total_chars += message_value(msg, :content).to_s.length
+          metadata = msg.reject { |key, _| key == :role || key == "role" || key == :content || key == "content" }
+          total_chars += serialized_message(metadata).length unless metadata.empty?
           # Account for role and structural overhead (~10 tokens per message)
           total_chars += 40
         end
@@ -202,7 +207,9 @@ module RubyPi
         transcript = messages.map do |msg|
           role = message_value(msg, :role).to_s.capitalize
           content = message_value(msg, :content).to_s
-          "#{role}: #{content}"
+          metadata = msg.reject { |key, _| key == :role || key == "role" || key == :content || key == "content" }
+          metadata_text = metadata.empty? ? nil : serialized_message(metadata).slice(0, SUMMARY_METADATA_LIMIT)
+          ["#{role}: #{content}", ("Structured metadata: #{metadata_text}" if metadata_text)].compact.join("\n")
         end.join("\n\n")
 
         "Summarize the following conversation, preserving all key facts, " \
@@ -213,6 +220,12 @@ module RubyPi
       # whose top-level keys are strings.
       def message_value(message, key)
         message[key] || message[key.to_s]
+      end
+
+      def serialized_message(message)
+        JSON.generate(message)
+      rescue JSON::GeneratorError, TypeError
+        message.to_s
       end
     end
   end

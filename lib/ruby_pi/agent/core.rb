@@ -101,6 +101,12 @@ module RubyPi
         execution_mode: :parallel,
         tool_timeout: 30
       )
+        valid_timeout = tool_timeout.is_a?(Numeric) && !tool_timeout.is_a?(Complex) &&
+                        tool_timeout.finite? && tool_timeout.positive?
+        unless valid_timeout
+          raise ArgumentError, "tool_timeout must be a finite positive number, got #{tool_timeout.inspect}"
+        end
+
         @state = State.new(
           system_prompt: system_prompt,
           model: model,

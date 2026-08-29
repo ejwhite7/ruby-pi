@@ -157,13 +157,17 @@ module RubyPi
         # carries partial_output/partial_chars so consumers can deterministically
         # truncate what they already rendered.
         partial_chars = 0
+        partial_tool_calls = false
         counting_block = proc do |event|
           if event.retry_start?
             # The provider tells consumers to discard its previous attempt,
             # so only count text from the current attempt for a later fallback.
             partial_chars = 0
+            partial_tool_calls = false
           elsif event.text_delta?
             partial_chars += event.data.to_s.length
+          elsif event.tool_call_delta?
+            partial_tool_calls = true
           end
           block.call(event)
         end
@@ -193,10 +197,11 @@ module RubyPi
           #                    this amount if appending to a shared buffer)
           block.call(StreamEvent.new(type: :fallback_start, data: {
             failed_provider: @primary.provider_name,
-            error: e.message,
+            error: safe_error_message(e),
             fallback_provider: @fallback.provider_name,
-            partial_output: partial_chars.positive?,
-            partial_chars: partial_chars
+            partial_output: partial_chars.positive? || partial_tool_calls,
+            partial_chars: partial_chars,
+            partial_tool_calls: partial_tool_calls
           }))
 
           # Stream directly from the fallback to the consumer's block.
@@ -219,9 +224,13 @@ module RubyPi
 
         logger.warn(
           "[RubyPi::Fallback] Primary provider (#{@primary.provider_name}/#{@primary.model_name}) " \
-          "failed with #{error.class}: #{error.message}. " \
+          "failed with #{error.class}: #{safe_error_message(error)}. " \
           "Falling back to #{@fallback.provider_name}/#{@fallback.model_name}."
         )
+      end
+
+      def safe_error_message(error)
+        error.message.to_s.gsub(/[[:cntrl:]]+/, " ").slice(0, 512)
       end
     end
   end

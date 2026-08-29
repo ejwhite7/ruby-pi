@@ -35,7 +35,7 @@ Gem::Specification.new do |spec|
   spec.metadata["source_code_uri"] = "https://github.com/ejwhite7/ruby-pi"
   spec.metadata["changelog_uri"]   = "https://github.com/ejwhite7/ruby-pi/blob/main/CHANGELOG.md"
 
-  # Include all lib files and the gemspec itself
+  # Include runtime source and user-facing package documentation.
   spec.files = Dir.chdir(__dir__) do
     Dir["{lib}/**/*", "LICENSE", "README.md", "CHANGELOG.md"].reject { |f| File.directory?(f) }
   end

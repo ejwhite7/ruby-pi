@@ -201,11 +201,10 @@ module RubyPi
                               begin
                                 JSON.parse(tc_args)
                                 tc_args
-                              rescue JSON::ParserError => e
+                              rescue JSON::ParserError
                                 raise RubyPi::ProviderError.new(
                                   "Invalid JSON in assistant tool_call.arguments " \
-                                  "for tool '#{tc_name || "unknown"}': #{e.message} " \
-                                  "(raw: #{tc_args.inspect})",
+                                  "for tool '#{tc_name || "unknown"}'",
                                   provider: :openai
                                 )
                               end
@@ -315,19 +314,62 @@ module RubyPi
         # Issue #21: Accumulate usage data from the final SSE chunk
         streaming_usage = {}
 
-        # Buffer for incomplete SSE lines across on_data chunks. Faraday's
-        # on_data callback delivers raw bytes as they arrive from the network,
-        # which may split SSE events mid-line. We accumulate a line buffer and
-        # process complete lines incrementally so that deltas reach the caller
-        # as soon as each SSE event is fully received.
-        # BINARY buffer: chunks arrive as ASCII-8BIT and may end mid-way
-        # through a multi-byte UTF-8 character; appending such a chunk to a
-        # UTF-8 buffer holding non-ASCII text raises
-        # Encoding::CompatibilityError. Complete lines are re-encoded to
-        # UTF-8 (and scrubbed) before parsing.
-        sse_buffer = (+"").force_encoding(Encoding::BINARY)
+        sse_parser = SSEParser.new(provider: provider_name)
+        stream_completed = false
         response_status = nil
         error_body = (+"").force_encoding(Encoding::BINARY)
+
+        process_payload = proc do |data_str|
+          if data_str == "[DONE]"
+            stream_completed = true
+            next
+          end
+
+          data = sse_parser.parse_json(data_str)
+          if data.key?("usage") && data["usage"]
+            usage_info = data["usage"]
+            streaming_usage = {
+              prompt_tokens: usage_info["prompt_tokens"],
+              completion_tokens: usage_info["completion_tokens"],
+              total_tokens: usage_info["total_tokens"]
+            }
+          end
+
+          choice = (data["choices"] || []).first
+          next unless choice
+
+          delta = choice["delta"] || {}
+          finish_reason = choice["finish_reason"] if choice["finish_reason"]
+
+          if delta.key?("content") && delta["content"]
+            text = delta["content"]
+            append_stream_data!(accumulated_text, text, limit: MAX_STREAM_OUTPUT_BYTES, label: "stream output")
+            block.call(StreamEvent.new(type: :text_delta, data: text))
+          end
+
+          (delta["tool_calls"] || []).each do |tc_delta|
+            index = tc_delta["index"] || 0
+            tool_call_accumulators[index] ||= { id: nil, name: +"", arguments: +"" }
+            enforce_stream_tool_call_limit!(tool_call_accumulators.size)
+            acc = tool_call_accumulators[index]
+            acc[:id] = tc_delta["id"] if tc_delta["id"]
+            acc[:name] << tc_delta["function"]["name"] if tc_delta.dig("function", "name")
+
+            if tc_delta.dig("function", "arguments")
+              append_stream_data!(
+                acc[:arguments], tc_delta["function"]["arguments"],
+                limit: MAX_STREAM_TOOL_ARGUMENT_BYTES, label: "tool arguments"
+              )
+            end
+
+            block.call(StreamEvent.new(type: :tool_call_delta, data: {
+              index: index,
+              id: acc[:id],
+              name: acc[:name].dup.freeze,
+              arguments_fragment: tc_delta.dig("function", "arguments") || ""
+            }))
+          end
+        end
 
         response = with_transport_errors do
           conn.post("/v1/chat/completions") do |req|
@@ -344,83 +386,11 @@ module RubyPi
             # If the HTTP status indicates an error, accumulate the body for
             # the error handler instead of parsing it as SSE events.
             if response_status && response_status >= 400
-              error_body << chunk.b
+              append_error_body(error_body, chunk)
               next
             end
 
-            sse_buffer << chunk.b
-            # Process all complete lines in the buffer. A complete line holds
-            # complete UTF-8 sequences (multi-byte characters split across
-            # chunks are repaired by the buffering), so re-encode it to UTF-8
-            # here; scrub guards against a server sending invalid bytes.
-            while (line_end = sse_buffer.index("\n"))
-              line = sse_buffer.slice!(0, line_end + 1).force_encoding(Encoding::UTF_8).scrub.strip
-              next if line.empty?
-              next unless line.start_with?("data: ")
-
-              data_str = line.sub(/\Adata: /, "")
-              next if data_str == "[DONE]"
-
-              begin
-                data = JSON.parse(data_str)
-              rescue JSON::ParserError
-                next
-              end
-
-              # Issue #21: Capture usage data from the final SSE chunk.
-              # OpenAI sends usage in a dedicated chunk when include_usage is true.
-              if data.key?("usage") && data["usage"]
-                usage_info = data["usage"]
-                streaming_usage = {
-                  prompt_tokens: usage_info["prompt_tokens"],
-                  completion_tokens: usage_info["completion_tokens"],
-                  total_tokens: usage_info["total_tokens"]
-                }
-              end
-
-              # Process this SSE event
-              choices = data["choices"] || []
-              choice = choices.first
-              next unless choice
-
-              delta = choice["delta"] || {}
-              finish_reason = choice["finish_reason"] if choice["finish_reason"]
-
-              # Handle text content deltas
-              if delta.key?("content") && delta["content"]
-                text = delta["content"]
-                accumulated_text << text
-                block.call(StreamEvent.new(type: :text_delta, data: text))
-              end
-
-              # Handle tool call deltas
-              if delta.key?("tool_calls")
-                delta["tool_calls"].each do |tc_delta|
-                  index = tc_delta["index"] || 0
-
-                  # Initialize accumulator for this tool call
-                  tool_call_accumulators[index] ||= { id: nil, name: +"", arguments: +"" }
-                  acc = tool_call_accumulators[index]
-
-                  acc[:id] = tc_delta["id"] if tc_delta["id"]
-
-                  if tc_delta.dig("function", "name")
-                    acc[:name] << tc_delta["function"]["name"]
-                  end
-
-                  if tc_delta.dig("function", "arguments")
-                    acc[:arguments] << tc_delta["function"]["arguments"]
-                  end
-
-                  block.call(StreamEvent.new(type: :tool_call_delta, data: {
-                    index: index,
-                    id: acc[:id],
-                    name: acc[:name],
-                    arguments_fragment: tc_delta.dig("function", "arguments") || ""
-                  }))
-                end
-              end
-            end
+            sse_parser.feed(chunk, &process_payload)
           end
           end # conn.post
         end # with_transport_errors
@@ -431,6 +401,15 @@ module RubyPi
         unless response.success?
           error_body_str = error_body.empty? ? response.body : error_body.force_encoding(Encoding::UTF_8).scrub
           handle_error_response(response, override_body: error_body_str)
+        end
+
+        sse_parser.finish(&process_payload)
+
+        unless stream_completed
+          raise RubyPi::StreamingProtocolError.new(
+            "openai stream ended before data: [DONE]",
+            status_code: nil
+          )
         end
 
         # Build final tool calls from accumulators
@@ -543,9 +522,9 @@ module RubyPi
 
         # Attempt to parse the JSON string
         JSON.parse(raw_args)
-      rescue JSON::ParserError => e
+      rescue JSON::ParserError
         raise RubyPi::ProviderError.new(
-          "Failed to parse tool call arguments from OpenAI: #{e.message} (raw: #{raw_args.inspect})",
+          "Failed to parse tool call arguments from OpenAI",
           provider: :openai
         )
       end

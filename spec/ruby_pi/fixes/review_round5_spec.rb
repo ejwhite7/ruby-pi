@@ -185,6 +185,8 @@ RSpec.describe "Round-5 review fixes" do
 
         data: {"type":"message_delta","delta":{},"usage":{"output_tokens":2}}
 
+        data: {"type":"message_stop"}
+
       SSE
 
       stub_request(:post, "https://api.anthropic.com/v1/messages")

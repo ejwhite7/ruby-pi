@@ -72,14 +72,6 @@ module RubyPi
           end
         end
 
-        # Returns the extension name. Override in subclasses to provide
-        # a human-readable identifier.
-        #
-        # @return [String] the extension name
-        def name
-          super
-        end
-
         private
 
         # Returns the hooks hash defined directly on this class (not

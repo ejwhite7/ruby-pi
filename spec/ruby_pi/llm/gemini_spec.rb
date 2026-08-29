@@ -116,7 +116,7 @@ RSpec.describe RubyPi::LLM::Gemini do
 
           data: {"candidates":[{"content":{"parts":[{"text":" World"}],"role":"model"}}]}
 
-          data: {"candidates":[{"content":{"parts":[{"text":"!"}],"role":"model"}}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5}}
+          data: {"candidates":[{"content":{"parts":[{"text":"!"}],"role":"model"},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5}}
 
         SSE
 
@@ -155,7 +155,7 @@ RSpec.describe RubyPi::LLM::Gemini do
 
           data: {"candidates":[{"content":{"parts":[{"text":" World"}],"role":"model"}}]}
 
-          data: {"candidates":[{"content":{"parts":[{"text":"!"}],"role":"model"}}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":3,"totalTokenCount":4}}
+          data: {"candidates":[{"content":{"parts":[{"text":"!"}],"role":"model"},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":3,"totalTokenCount":4}}
 
         SSE
 

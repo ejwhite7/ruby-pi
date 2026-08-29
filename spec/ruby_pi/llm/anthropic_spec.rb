@@ -130,6 +130,8 @@ RSpec.describe RubyPi::LLM::Anthropic do
 
           data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}}
 
+          data: {"type":"message_stop"}
+
         SSE
 
         stub_request(:post, api_url)

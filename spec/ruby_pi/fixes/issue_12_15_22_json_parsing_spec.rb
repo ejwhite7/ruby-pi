@@ -180,8 +180,9 @@ RSpec.describe "Issues #12, #15, #22: JSON parsing guards" do
         'data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"key\":"}}',
         # Stream truncated here — missing the closing brace
         'data: {"type":"content_block_stop","index":0}',
-        'data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}'
-      ].join("\n")
+        'data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}',
+        'data: {"type":"message_stop"}'
+      ].join("\n\n")
 
       stub_request(:post, api_url).to_return(
         status: 200,
@@ -204,8 +205,9 @@ RSpec.describe "Issues #12, #15, #22: JSON parsing guards" do
         'data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"call_1","name":"my_tool"}}',
         # No input_json_delta events — empty arguments
         'data: {"type":"content_block_stop","index":0}',
-        'data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}'
-      ].join("\n")
+        'data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}',
+        'data: {"type":"message_stop"}'
+      ].join("\n\n")
 
       stub_request(:post, api_url).to_return(
         status: 200,

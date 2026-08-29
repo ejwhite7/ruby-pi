@@ -161,8 +161,9 @@ bundle exec rubocop
    them via `handle_error_response(response, override_body: error_body)` so
    `ApiError#response_body` carries the real server message (see Anthropic,
    Gemini, and OpenAI providers for the pattern)
-6. Implement streaming via `req.options.on_data = proc { |chunk, _, env| ... }`.
-   Buffer incomplete SSE lines across chunks; yield `StreamEvent.new(type:
+6. Implement streaming via `req.options.on_data = proc { |chunk, _, env| ... }`
+   and feed successful chunks through `RubyPi::LLM::SSEParser`. Enforce the
+   provider's terminal event before yielding `:done`; yield `StreamEvent.new(type:
    :text_delta, data: chunk)` and `StreamEvent.new(type: :tool_call_delta, data: ...)`
    as complete events arrive
 7. Add the provider to the `case` statement in `RubyPi::LLM.model` (in `lib/ruby_pi.rb`)

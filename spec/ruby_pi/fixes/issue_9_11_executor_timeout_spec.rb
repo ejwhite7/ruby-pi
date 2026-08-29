@@ -26,7 +26,7 @@ RSpec.describe "Issues #9-#11: Executor timeout safety" do
         name: "slow_tool",
         description: "Sleeps for a while",
         category: :test
-      ) { |_| sleep(5); { message: "slow" } }
+      ) { |_| sleep(0.2); { message: "slow" } }
     end
 
     before { registry.register(slow_tool) }
@@ -112,7 +112,7 @@ RSpec.describe "Issues #9-#11: Executor timeout safety" do
         name: "slow_cancel",
         description: "Very slow",
         category: :test
-      ) { |_| sleep(10); "done" }
+      ) { |_| sleep(0.2); "done" }
       registry.register(slow_tool)
 
       executor = RubyPi::Tools::Executor.new(registry, mode: :parallel, timeout: 0.1)

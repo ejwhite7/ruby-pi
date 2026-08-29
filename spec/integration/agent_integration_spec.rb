@@ -91,9 +91,12 @@ module IntegrationHelpers
 
   # Multi-chunk Gemini SSE body for streaming-delta tests.
   def gemini_streaming_body(chunks)
-    chunks.map do |chunk|
+    chunks.each_with_index.map do |chunk, index|
       gemini_sse_event(
-        candidates: [{ content: { role: "model", parts: [{ text: chunk }] } }]
+        candidates: [{
+          content: { role: "model", parts: [{ text: chunk }] },
+          finishReason: index == chunks.length - 1 ? "STOP" : nil
+        }]
       )
     end.join
   end

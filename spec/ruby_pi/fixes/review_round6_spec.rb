@@ -92,7 +92,7 @@ RSpec.describe "Review round 6 fixes" do
 
     it "reports the real tool name when a parallel tool times out" do
       registry.register(
-        RubyPi::Tool.define(name: "slow_tool", description: "sleeps") { |_args| sleep(1) }
+        RubyPi::Tool.define(name: "slow_tool", description: "sleeps") { |_args| sleep(0.2) }
       )
       registry.register(
         RubyPi::Tool.define(name: "fast_tool", description: "returns") { |_args| "done" }

@@ -77,6 +77,10 @@ module RubyPi
         after_tool_call: nil,
         user_data: {}
       )
+        unless max_iterations.is_a?(Integer) && max_iterations.positive?
+          raise ArgumentError, "max_iterations must be a positive integer, got #{max_iterations.inspect}"
+        end
+
         @system_prompt = system_prompt
         @model = model
         @tools = tools

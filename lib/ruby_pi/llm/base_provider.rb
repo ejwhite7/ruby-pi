@@ -33,6 +33,11 @@ module RubyPi
     #     end
     #   end
     class BaseProvider
+      MAX_STREAM_OUTPUT_BYTES = 16 * 1024 * 1024
+      MAX_STREAM_TOOL_ARGUMENT_BYTES = 1024 * 1024
+      MAX_STREAM_TOOL_CALLS = 128
+      MAX_ERROR_BODY_BYTES = 64 * 1024
+      RETRY_AFTER_CEILING = 60.0
       # @return [Integer] maximum number of retry attempts
       attr_reader :max_retries
 
@@ -77,10 +82,12 @@ module RubyPi
       def complete(messages:, tools: [], stream: false, &block)
         attempt = 0
         partial_chars = 0
+        partial_tool_calls = false
 
         attempt_block = if stream && block
                           proc do |event|
                             partial_chars += event.data.to_s.length if event.text_delta?
+                            partial_tool_calls = true if event.tool_call_delta?
                             block.call(event)
                           end
                         else
@@ -117,10 +124,12 @@ module RubyPi
                 provider: provider_name,
                 error: e.message,
                 attempt: attempt + 1,
-                partial_output: partial_chars.positive?,
-                partial_chars: partial_chars
+                partial_output: partial_chars.positive? || partial_tool_calls,
+                partial_chars: partial_chars,
+                partial_tool_calls: partial_tool_calls
               }))
               partial_chars = 0
+              partial_tool_calls = false
             end
 
             sleep(delay)
@@ -151,6 +160,31 @@ module RubyPi
 
       private
 
+      def append_stream_data!(buffer, chunk, limit:, label:)
+        if buffer.bytesize + chunk.to_s.bytesize > limit
+          raise RubyPi::StreamingProtocolError.new(
+            "#{provider_name} #{label} exceeded #{limit} bytes",
+            status_code: nil
+          )
+        end
+
+        buffer << chunk
+      end
+
+      def append_error_body(error_body, chunk)
+        remaining = MAX_ERROR_BODY_BYTES - error_body.bytesize
+        error_body << chunk.to_s.b.byteslice(0, remaining) if remaining.positive?
+      end
+
+      def enforce_stream_tool_call_limit!(count)
+        return if count <= MAX_STREAM_TOOL_CALLS
+
+        raise RubyPi::StreamingProtocolError.new(
+          "#{provider_name} stream exceeded #{MAX_STREAM_TOOL_CALLS} tool calls",
+          status_code: nil
+        )
+      end
+
       # Performs the actual completion request. Subclasses MUST implement this
       # method with provider-specific HTTP logic.
       #
@@ -159,14 +193,9 @@ module RubyPi
       # @param stream [Boolean] streaming mode flag
       # @yield [event] optional block for streaming events
       # @return [RubyPi::LLM::Response]
-      def perform_complete(messages:, tools:, stream:, &block)
+      def perform_complete(...)
         raise RubyPi::AbstractMethodError, :perform_complete
       end
-
-      # Maximum delay (seconds) honored from a server-provided Retry-After
-      # header. Caps pathological or misconfigured server values so a single
-      # 429 cannot stall the client indefinitely.
-      RETRY_AFTER_CEILING = 60.0
 
       # Picks the delay before the next retry. A server-provided Retry-After
       # on a 429 takes precedence over the local exponential backoff: the

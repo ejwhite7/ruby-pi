@@ -39,6 +39,14 @@ module RubyPi
     end
   end
 
+  # Raised when an HTTP streaming response violates the provider's protocol.
+  # This includes malformed SSE data, invalid UTF-8, oversized events, and a
+  # connection that closes before the provider's terminal event arrives.
+  #
+  # It inherits from ApiError with a nil status code so BaseProvider treats a
+  # broken HTTP-200 stream like a transient transport failure and can retry it.
+  class StreamingProtocolError < ApiError; end
+
   # Raised when authentication fails (HTTP 401 or 403). Typically indicates
   # an invalid, expired, or missing API key.
   class AuthenticationError < ApiError
@@ -112,4 +120,12 @@ module RubyPi
       super(message || "Model returned tool calls but no tools are registered")
     end
   end
+
+  # Raised when a model asks the executor to exceed its configured per-turn
+  # tool-call safety limit.
+  class ToolCallLimitError < Error; end
+
+  # Raised when too many previously timed-out in-process tools are still
+  # running and accepting more work would risk thread exhaustion.
+  class ToolExecutionCapacityError < Error; end
 end

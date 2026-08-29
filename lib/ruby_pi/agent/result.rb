@@ -143,25 +143,46 @@ module RubyPi
       # arrays still allowed callers (or later State mutations) to rewrite
       # nested messages, tool arguments, usage, and content in place.
       def deep_frozen_copy(value)
+        snapshot(value, {}.compare_by_identity).freeze
+      end
+
+      # Copies only JSON-like containers and immutable scalars. Arbitrary tool
+      # return objects are converted to a bounded diagnostic string instead of
+      # calling #dup, which may allocate resources, raise from initialize_copy,
+      # or recurse forever through cyclic structures.
+      def snapshot(value, memo)
+        if value.is_a?(Hash) || value.is_a?(Array)
+          return "[Circular]".freeze if memo.key?(value)
+
+          memo[value] = true
+        end
+
         copy = case value
                when Hash
                  value.each_with_object({}) do |(key, item), result|
-                   result[deep_frozen_copy(key)] = deep_frozen_copy(item)
+                   result[snapshot(key, memo).freeze] = snapshot(item, memo).freeze
                  end
                when Array
-                 value.map { |item| deep_frozen_copy(item) }
+                 value.map { |item| snapshot(item, memo).freeze }
                when String
                  value.dup
+               when NilClass, TrueClass, FalseClass, Symbol, Numeric
+                 value
                else
-                 begin
-                   value.dup
-                 rescue TypeError
-                   # Immutable scalar values (nil, symbols, numerics, booleans)
-                   # cannot be duplicated and are already safe to share.
-                   value
-                 end
+                 safe_object_snapshot(value)
                end
-        copy.freeze
+
+        memo.delete(value) if value.is_a?(Hash) || value.is_a?(Array)
+        copy
+      end
+
+      def safe_object_snapshot(value)
+        rendered = value.to_s
+        rendered = rendered.encode(Encoding::UTF_8, invalid: :replace, undef: :replace, replace: "�")
+        rendered = rendered.byteslice(0, 4096).scrub if rendered.bytesize > 4096
+        "#<#{value.class}: #{rendered}>"
+      rescue StandardError
+        "#<#{value.class}: uninspectable>"
       end
     end
   end

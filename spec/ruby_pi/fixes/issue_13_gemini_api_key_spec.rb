@@ -52,8 +52,8 @@ RSpec.describe "Issue #13: Gemini API key in header instead of URL" do
     it "sends API key in x-goog-api-key header for streaming" do
       sse_body = [
         'data: {"candidates":[{"content":{"parts":[{"text":"Hi"}]}}]}',
-        'data: {"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":2,"totalTokenCount":7}}'
-      ].join("\n")
+        'data: {"candidates":[{"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":2,"totalTokenCount":7}}'
+      ].join("\n\n")
 
       stub_request(:post, %r{generativelanguage\.googleapis\.com/v1beta/models/gemini-2\.0-flash:streamGenerateContent})
         .with(headers: { "x-goog-api-key" => "test-gemini-key" })
@@ -78,7 +78,7 @@ RSpec.describe "Issue #13: Gemini API key in header instead of URL" do
         .to_return(
           status: 200,
           headers: { "Content-Type" => "text/event-stream" },
-          body: 'data: {"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}'
+          body: 'data: {"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}'
         )
 
       provider.complete(messages: messages, stream: true) { |_| }

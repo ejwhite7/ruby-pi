@@ -42,7 +42,7 @@ RSpec.describe "Issues #20-#21: Retry middleware and streaming usage" do
         'data: {"choices":[{"delta":{"content":"Hi"},"index":0}]}',
         'data: {"choices":[{"delta":{},"index":0,"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}',
         'data: [DONE]'
-      ].join("\n")
+      ].join("\n\n")
 
       request_body = nil
       stub_request(:post, api_url)
@@ -67,7 +67,7 @@ RSpec.describe "Issues #20-#21: Retry middleware and streaming usage" do
         'data: {"choices":[{"delta":{"content":"Hello"},"index":0}]}',
         'data: {"choices":[{"delta":{},"index":0,"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}',
         'data: [DONE]'
-      ].join("\n")
+      ].join("\n\n")
 
       stub_request(:post, api_url).to_return(
         status: 200,
@@ -92,7 +92,7 @@ RSpec.describe "Issues #20-#21: Retry middleware and streaming usage" do
         'data: {"choices":[{"delta":{"content":"Hi"},"index":0}]}',
         'data: {"choices":[{"delta":{},"index":0,"finish_reason":"stop"}]}',
         'data: [DONE]'
-      ].join("\n")
+      ].join("\n\n")
 
       stub_request(:post, api_url).to_return(
         status: 200,

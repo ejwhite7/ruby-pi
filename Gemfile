@@ -13,3 +13,5 @@ gemspec
 gem "bigdecimal", "3.1.5"
 gem "json", "2.7.2"
 gem "faraday-net_http", "~> 3.0"
+gem "bundler-audit", "~> 0.9", require: false
+gem "rubocop", "~> 1.90", require: false

@@ -33,3 +33,29 @@ jobs:
 
       - name: Run tests
         run: bundle exec rspec --format documentation
+
+  quality:
+    runs-on: ubuntu-latest
+    name: Security, lint, and package
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Ruby 3.4
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.4"
+          bundler-cache: true
+
+      - name: Audit dependencies
+        run: bundle exec bundle-audit check --update
+
+      - name: Run correctness and security lint
+        run: bundle exec rubocop lib --only Lint,Security
+
+      - name: Build and install gem
+        run: |
+          gem build ruby-pi.gemspec
+          gem install ./ruby-pi-*.gem --no-document
+          ruby -e 'require "ruby_pi"; abort "version mismatch" unless RubyPi::VERSION == Gem.loaded_specs.fetch("ruby-pi").version.to_s'

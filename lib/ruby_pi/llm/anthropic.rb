@@ -366,25 +366,27 @@ module RubyPi
         usage_data = {}
         finish_reason = nil
 
-        # Buffer for incomplete SSE lines across on_data chunks. Faraday's
-        # on_data callback delivers raw bytes as they arrive from the network,
-        # which may split SSE events mid-line. We accumulate a line buffer and
-        # process complete lines incrementally so that deltas reach the caller
-        # as soon as each SSE event is fully received — not after the entire
-        # response has been buffered.
-        #
-        # The buffer is BINARY because chunks arrive as ASCII-8BIT and may end
-        # mid-way through a multi-byte UTF-8 character; appending such a chunk
-        # to a UTF-8 buffer that already holds non-ASCII text raises
-        # Encoding::CompatibilityError. Each complete line is re-encoded to
-        # UTF-8 (and scrubbed) before parsing, so deltas reach the caller as
-        # valid UTF-8 strings.
-        sse_buffer = (+"").force_encoding(Encoding::BINARY)
+        sse_parser = SSEParser.new(provider: provider_name)
+        stream_completed = false
         response_status = nil
 
         # Accumulate error response body separately so ApiError gets the
         # full body even though on_data consumed the chunks.
         error_body = (+"").force_encoding(Encoding::BINARY)
+
+        process_payload = proc do |data_str|
+          next if data_str == "[DONE]"
+
+          data = sse_parser.parse_json(data_str)
+          stream_completed = true if data["type"] == "message_stop"
+          stream_state = process_anthropic_stream_event(
+            data, accumulated_text, accumulated_tool_calls,
+            current_tool_call, current_tool_json, usage_data, finish_reason, block
+          )
+          current_tool_call = stream_state[:current_tool_call]
+          current_tool_json = stream_state[:current_tool_json]
+          finish_reason = stream_state[:finish_reason]
+        end
 
         response = with_transport_errors do
           conn.post("/v1/messages") do |req|
@@ -395,7 +397,7 @@ module RubyPi
           # Without this, Faraday buffers the entire response body before
           # returning, which means no deltas reach the caller until the model
           # finishes generating (fake streaming).
-          req.options.on_data = proc do |chunk, overall_received_bytes, env|
+          req.options.on_data = proc do |chunk, _overall_received_bytes, env|
             response_status ||= env&.status
 
             # If the HTTP status indicates an error, accumulate the body for
@@ -403,41 +405,11 @@ module RubyPi
             # calls on_data for error responses too, which would otherwise
             # consume the body and leave response.body empty.
             if response_status && response_status >= 400
-              error_body << chunk.b
+              append_error_body(error_body, chunk)
               next
             end
 
-            sse_buffer << chunk.b
-            # Process all complete lines in the buffer. A complete line holds
-            # complete UTF-8 sequences (multi-byte characters split across
-            # chunks are repaired by the buffering), so re-encode it to UTF-8
-            # here; scrub guards against a server sending invalid bytes.
-            while (line_end = sse_buffer.index("\n"))
-              line = sse_buffer.slice!(0, line_end + 1).force_encoding(Encoding::UTF_8).scrub.strip
-              next if line.empty?
-              next unless line.start_with?("data: ")
-
-              data_str = line.sub(/\Adata: /, "")
-              next if data_str == "[DONE]"
-
-              begin
-                data = JSON.parse(data_str)
-              rescue JSON::ParserError
-                next
-              end
-
-              # --- process each SSE event exactly as before ---
-              # Process the SSE event and update mutable locals from the
-              # returned hash. This keeps all streaming state method-local,
-              # avoiding thread-unsafe instance variables.
-              stream_state = process_anthropic_stream_event(
-                data, accumulated_text, accumulated_tool_calls,
-                current_tool_call, current_tool_json, usage_data, finish_reason, block
-              )
-              current_tool_call = stream_state[:current_tool_call]
-              current_tool_json = stream_state[:current_tool_json]
-              finish_reason = stream_state[:finish_reason]
-            end
+            sse_parser.feed(chunk, &process_payload)
           end
           end # conn.post
         end # with_transport_errors
@@ -452,25 +424,13 @@ module RubyPi
           handle_error_response(error_response, override_body: error_body_str)
         end
 
-        # Process any remaining data in the buffer after the connection closes
-        sse_buffer.force_encoding(Encoding::UTF_8).scrub.each_line do |line|
-          line = line.strip
-          next if line.empty?
-          next unless line.start_with?("data: ")
-          data_str = line.sub(/\Adata: /, "")
-          next if data_str == "[DONE]"
-          begin
-            data = JSON.parse(data_str)
-          rescue JSON::ParserError
-            next
-          end
-          stream_state = process_anthropic_stream_event(
-            data, accumulated_text, accumulated_tool_calls,
-            current_tool_call, current_tool_json, usage_data, finish_reason, block
+        sse_parser.finish(&process_payload)
+
+        unless stream_completed
+          raise RubyPi::StreamingProtocolError.new(
+            "anthropic stream ended before message_stop",
+            status_code: nil
           )
-          current_tool_call = stream_state[:current_tool_call]
-          current_tool_json = stream_state[:current_tool_json]
-          finish_reason = stream_state[:finish_reason]
         end
 
         # (Event processing is now handled incrementally by the on_data callback
@@ -532,11 +492,14 @@ module RubyPi
           delta = data["delta"] || {}
           if delta["type"] == "text_delta"
             text = delta["text"] || ""
-            accumulated_text << text
+            append_stream_data!(accumulated_text, text, limit: MAX_STREAM_OUTPUT_BYTES, label: "stream output")
             block.call(StreamEvent.new(type: :text_delta, data: text))
           elsif delta["type"] == "input_json_delta"
             json_chunk = delta["partial_json"] || ""
-            current_tool_json << json_chunk
+            append_stream_data!(
+              current_tool_json, json_chunk,
+              limit: MAX_STREAM_TOOL_ARGUMENT_BYTES, label: "tool arguments"
+            )
             block.call(StreamEvent.new(type: :tool_call_delta, data: {
               id: current_tool_call&.dig(:id),
               partial_json: json_chunk
@@ -554,11 +517,10 @@ module RubyPi
                         else
                           begin
                             JSON.parse(current_tool_json)
-                          rescue JSON::ParserError => e
+                          rescue JSON::ParserError
                             raise RubyPi::ProviderError.new(
                               "Failed to parse streaming tool call arguments for " \
-                              "'#{current_tool_call[:name]}': #{e.message} " \
-                              "(accumulated JSON: #{current_tool_json.inspect})",
+                              "'#{current_tool_call[:name]}'",
                               provider: :anthropic
                             )
                           end
@@ -568,6 +530,7 @@ module RubyPi
               name: current_tool_call[:name],
               arguments: arguments
             )
+            enforce_stream_tool_call_limit!(accumulated_tool_calls.size)
             current_tool_call = nil
             current_tool_json = +""
           end

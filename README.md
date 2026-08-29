@@ -133,7 +133,8 @@ model.complete(messages: messages, stream: true) do |event|
   when :retry_start
     # A transient failure occurred after streaming may have begun. Discard
     # the previous attempt before the provider retries from the beginning.
-    # Payload includes: { provider:, attempt:, partial_output:, partial_chars: }
+    # Payload includes partial_chars and partial_tool_calls. Always discard
+    # all text and structured tool state from the failed attempt.
     clear_partial_output
   when :fallback_start
     # Only emitted by RubyPi::LLM::Fallback when the primary provider
@@ -240,7 +241,13 @@ registry.all                         # => [Definition, ...]
 Run tool calls in parallel or sequentially with automatic error handling and timeouts:
 
 ```ruby
-executor = RubyPi::Tools::Executor.new(registry, mode: :parallel, timeout: 30)
+executor = RubyPi::Tools::Executor.new(
+  registry,
+  mode: :parallel,
+  timeout: 30,
+  max_calls: 32,
+  max_concurrency: 4
+)
 
 results = executor.execute([
   { name: "create_post", arguments: { content: "Hello" } },
@@ -252,6 +259,7 @@ results.each do |r|
     puts "#{r.name}: #{r.value}"
   else
     puts "#{r.name} failed: #{r.error} (#{r.duration_ms}ms)"
+    reconcile_with_an_idempotency_key if r.completion_unknown?
   end
 end
 ```
@@ -263,6 +271,15 @@ end
 | `value` | Return value (on success) |
 | `error` | Error message (on failure) |
 | `duration_ms` | Execution time in milliseconds |
+| `status` | `:success`, `:error`, `:timeout_unknown`, or `:skipped` |
+| `completion_unknown?` | The deadline elapsed, but the in-process tool may still finish or commit side effects |
+| `skipped?` | Sequential execution did not start this call after an uncertain timeout |
+
+Parallel execution is bounded. A model response containing more than `max_calls`
+tool calls raises `RubyPi::ToolCallLimitError`, and the process refuses new work
+after 16 tools remain active. Ruby cannot safely kill an arbitrary
+in-process block, so use idempotency keys for side-effecting tools and treat
+`completion_unknown?` as indeterminate rather than as a confirmed rollback.
 
 ---
 

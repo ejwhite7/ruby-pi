@@ -36,6 +36,9 @@ module RubyPi
       # @return [Float] The execution time in milliseconds.
       attr_reader :duration_ms
 
+      # @return [Symbol] :success, :error, :timeout_unknown, or :skipped
+      attr_reader :status
+
       # Creates a new Result instance.
       #
       # @param name [String, Symbol] The name of the tool that produced this result.
@@ -43,12 +46,13 @@ module RubyPi
       # @param value [Object, nil] The return value from the tool (on success).
       # @param error [String, nil] The error message (on failure).
       # @param duration_ms [Float] How long the tool took to execute, in milliseconds.
-      def initialize(name:, success:, value: nil, error: nil, duration_ms: 0.0)
+      def initialize(name:, success:, value: nil, error: nil, duration_ms: 0.0, status: nil)
         @name = name.to_s
         @success = success
         @value = value
         @error = error
         @duration_ms = duration_ms.to_f
+        @status = status || (success ? :success : :error)
       end
 
       # Returns whether the tool execution was successful.
@@ -56,6 +60,16 @@ module RubyPi
       # @return [Boolean] true if the tool completed without error.
       def success?
         @success
+      end
+
+      # A timeout cannot prove that side effects did not commit. This predicate
+      # makes that uncertainty explicit to callers.
+      def completion_unknown?
+        @status == :timeout_unknown
+      end
+
+      def skipped?
+        @status == :skipped
       end
 
       # Returns a hash representation of the result, useful for serialization.
@@ -67,7 +81,8 @@ module RubyPi
           success: @success,
           value: @value,
           error: @error,
-          duration_ms: @duration_ms
+          duration_ms: @duration_ms,
+          status: @status
         }
       end
 
