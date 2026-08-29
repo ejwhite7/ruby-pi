@@ -51,8 +51,9 @@ module RubyPi
       attr_reader :error
 
       # @return [Symbol] the reason the agent stopped — :complete, :max_iterations,
-      #   or :error. Allows callers to distinguish between a clean finish and
-      #   being guillotined by the iteration limit.
+      #   :max_tokens, :safety, :content_filter, :unknown_provider_stop, or
+      #   :error. Allows callers to distinguish a clean finish from truncation
+      #   or provider-enforced termination.
       #
       # Issue #19: Added stop_reason to distinguish between a natural stop
       # (LLM signaled completion) and hitting the max iteration limit. Previously,
@@ -70,10 +71,10 @@ module RubyPi
       # @param error [Exception, nil] error if the run failed
       # @param stop_reason [Symbol] why the agent stopped (:complete, :max_iterations, :error)
       def initialize(content: nil, messages: [], tool_calls_made: [], usage: {}, turns: 0, error: nil, stop_reason: :complete)
-        @content = content
-        @messages = Array(messages).freeze
-        @tool_calls_made = Array(tool_calls_made).freeze
-        @usage = usage
+        @content = deep_frozen_copy(content)
+        @messages = deep_frozen_copy(Array(messages))
+        @tool_calls_made = deep_frozen_copy(Array(tool_calls_made))
+        @usage = deep_frozen_copy(usage)
         @turns = turns
         @error = error
         @stop_reason = stop_reason
@@ -88,18 +89,18 @@ module RubyPi
       #
       # @return [Boolean] true only if the run completed naturally without error
       def success?
-        @error.nil? && @stop_reason != :max_iterations
+        @error.nil? && @stop_reason == :complete
       end
 
-      # Returns true if the agent was stopped by hitting the max iteration
-      # limit rather than completing naturally.
+      # Returns true if the agent was stopped by an agent iteration limit or
+      # a provider token limit rather than completing naturally.
       #
       # Issue #19: Provides a convenient predicate for checking truncation
       # without inspecting stop_reason directly.
       #
-      # @return [Boolean] true if the run was truncated by max_iterations
+      # @return [Boolean] true if the run was truncated by an iteration/token limit
       def truncated?
-        @stop_reason == :max_iterations
+        %i[max_iterations max_tokens].include?(@stop_reason)
       end
 
       # Returns a hash representation of the result for serialization.
@@ -135,6 +136,33 @@ module RubyPi
       end
 
       alias_method :inspect, :to_s
+
+      private
+
+      # Agent::Result is documented as immutable. Freezing only the outer
+      # arrays still allowed callers (or later State mutations) to rewrite
+      # nested messages, tool arguments, usage, and content in place.
+      def deep_frozen_copy(value)
+        copy = case value
+               when Hash
+                 value.each_with_object({}) do |(key, item), result|
+                   result[deep_frozen_copy(key)] = deep_frozen_copy(item)
+                 end
+               when Array
+                 value.map { |item| deep_frozen_copy(item) }
+               when String
+                 value.dup
+               else
+                 begin
+                   value.dup
+                 rescue TypeError
+                   # Immutable scalar values (nil, symbols, numerics, booleans)
+                   # cannot be duplicated and are already safe to share.
+                   value
+                 end
+               end
+        copy.freeze
+      end
     end
   end
 end

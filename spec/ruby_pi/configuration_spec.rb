@@ -88,4 +88,19 @@ RSpec.describe RubyPi::Configuration do
       expect(config_b.max_retries).to eq(3)
     end
   end
+
+  describe "numeric validation" do
+    it "rejects fractional retry counts" do
+      expect { config.max_retries = 1.5 }
+        .to raise_error(ArgumentError, /non-negative integer/)
+    end
+
+    it "rejects non-finite values that can disable retry and timeout bounds" do
+      expect { config.max_retries = Float::INFINITY }.to raise_error(ArgumentError)
+      expect { config.retry_base_delay = Float::INFINITY }.to raise_error(ArgumentError)
+      expect { config.retry_max_delay = Float::NAN }.to raise_error(ArgumentError)
+      expect { config.request_timeout = Float::INFINITY }.to raise_error(ArgumentError)
+      expect { config.open_timeout = Complex(1, 0) }.to raise_error(ArgumentError)
+    end
+  end
 end

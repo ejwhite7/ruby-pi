@@ -7,6 +7,9 @@
 # providers (Gemini, Anthropic, OpenAI) must subclass this and implement the
 # abstract methods.
 
+require "json"
+require "time"
+
 module RubyPi
   module LLM
     # Abstract base class that defines the contract every LLM provider must
@@ -53,6 +56,8 @@ module RubyPi
         @max_retries = max_retries || @config.max_retries
         @retry_base_delay = retry_base_delay || @config.retry_base_delay
         @retry_max_delay = retry_max_delay || @config.retry_max_delay
+
+        validate_retry_configuration!
       end
 
       # Sends a completion request to the LLM provider with automatic retry
@@ -71,10 +76,20 @@ module RubyPi
       # @raise [RubyPi::TimeoutError] on request timeouts
       def complete(messages:, tools: [], stream: false, &block)
         attempt = 0
+        partial_chars = 0
+
+        attempt_block = if stream && block
+                          proc do |event|
+                            partial_chars += event.data.to_s.length if event.text_delta?
+                            block.call(event)
+                          end
+                        else
+                          block
+                        end
 
         begin
           attempt += 1
-          perform_complete(messages: messages, tools: tools, stream: stream, &block)
+          perform_complete(messages: messages, tools: tools, stream: stream, &attempt_block)
         rescue RubyPi::AuthenticationError
           # Authentication errors are not retryable — raise immediately
           raise
@@ -93,9 +108,21 @@ module RubyPi
           # `attempt <= @max_retries` allows retries on attempts 1..3, so we get
           # 3 retries + 1 initial = 4 total attempts. Previously used `< @max_retries`
           # which was off-by-one (only 2 retries with max_retries: 3).
-          if attempt <= @max_retries
+          if retryable_error?(e) && attempt <= @max_retries
             delay = retry_delay_for(e, attempt)
             log_retry(attempt, delay, e)
+
+            if stream && block
+              block.call(StreamEvent.new(type: :retry_start, data: {
+                provider: provider_name,
+                error: e.message,
+                attempt: attempt + 1,
+                partial_output: partial_chars.positive?,
+                partial_chars: partial_chars
+              }))
+              partial_chars = 0
+            end
+
             sleep(delay)
             retry
           else
@@ -159,6 +186,17 @@ module RubyPi
         end
       end
 
+      # Only transient failures should be retried. Deterministic client errors
+      # (400, 404, 422, etc.) cannot improve on an identical retry and merely
+      # waste quota and add the full backoff delay.
+      def retryable_error?(error)
+        return true if error.is_a?(RubyPi::RateLimitError) || error.is_a?(RubyPi::TimeoutError)
+        return false unless error.is_a?(RubyPi::ApiError)
+
+        status = error.status_code
+        status.nil? || status == 408 || status == 409 || status == 425 || status >= 500
+      end
+
       # Calculates the backoff delay for a given retry attempt using
       # exponential backoff with jitter.
       #
@@ -168,6 +206,27 @@ module RubyPi
         base = @retry_base_delay * (2**(attempt - 1))
         jitter = rand * @retry_base_delay * 0.5
         [base + jitter, @retry_max_delay].min
+      end
+
+      # Validates constructor-level overrides. Configuration's writers perform
+      # the same checks, but provider keyword overrides bypass those writers.
+      # In particular, an infinite max_retries value makes the retry loop run
+      # forever because every finite attempt is <= Infinity.
+      def validate_retry_configuration!
+        unless @max_retries.is_a?(Integer) && @max_retries >= 0
+          raise ArgumentError,
+                "max_retries must be a non-negative integer, got #{@max_retries.inspect}"
+        end
+
+        {
+          retry_base_delay: @retry_base_delay,
+          retry_max_delay: @retry_max_delay
+        }.each do |name, value|
+          next if value.is_a?(Numeric) && !value.is_a?(Complex) && value.finite? && value >= 0
+
+          raise ArgumentError,
+                "#{name} must be a finite non-negative number, got #{value.inspect}"
+        end
       end
 
       # Logs a retry attempt if a logger is configured.
@@ -269,7 +328,7 @@ module RubyPi
             response_body: body
           )
         when 429
-          retry_after = response.headers["retry-after"]&.to_f
+          retry_after = parse_retry_after(response.headers["retry-after"])
           raise RubyPi::RateLimitError.new(
             "#{provider_name} rate limit exceeded (HTTP 429)",
             retry_after: retry_after,
@@ -282,6 +341,36 @@ module RubyPi
             response_body: body
           )
         end
+      end
+
+      # Parses a successful JSON response into a Hash while preserving the
+      # provider error contract. A proxy can truncate a nominal HTTP 200 body;
+      # treating that as a transient ApiError allows retry/fallback instead of
+      # leaking JSON::ParserError or accepting an empty response.
+      def parse_json_response(body)
+        JSON.parse(body)
+      rescue JSON::ParserError => e
+        raise RubyPi::ApiError.new(
+          "#{provider_name} returned malformed JSON: #{e.message}",
+          status_code: nil,
+          response_body: body
+        )
+      end
+
+      # Parses both Retry-After forms allowed by HTTP: delta-seconds and an
+      # HTTP-date. Fractional seconds are retained for compatibility with API
+      # providers and fast test environments. Invalid or past dates return nil
+      # so the normal exponential backoff policy applies.
+      def parse_retry_after(value)
+        return nil if value.nil? || value.to_s.strip.empty?
+
+        seconds = Float(value, exception: false)
+        return seconds if seconds&.finite? && seconds.positive?
+
+        delay = Time.httpdate(value.to_s) - Time.now
+        delay.positive? ? delay : nil
+      rescue ArgumentError
+        nil
       end
 
     end

@@ -25,10 +25,10 @@ module RubyPi
     #   end
     class StreamEvent
       # Valid event types for stream events.
-      VALID_TYPES = %i[text_delta tool_call_delta done fallback_start].freeze
+      VALID_TYPES = %i[text_delta tool_call_delta done retry_start fallback_start].freeze
 
       # @return [Symbol] the type of stream event — one of :text_delta,
-      #   :tool_call_delta, :done, or :fallback_start
+      #   :tool_call_delta, :done, :retry_start, or :fallback_start
       attr_reader :type
 
       # @return [Object] the event payload. For :text_delta this is a String
@@ -38,7 +38,8 @@ module RubyPi
 
       # Creates a new StreamEvent instance.
       #
-      # @param type [Symbol] event type (:text_delta, :tool_call_delta, :done, :fallback_start)
+      # @param type [Symbol] event type (:text_delta, :tool_call_delta, :done,
+      #   :retry_start, :fallback_start)
       # @param data [Object] event payload
       # @raise [ArgumentError] if the type is not recognized
       def initialize(type:, data: nil)
@@ -69,6 +70,12 @@ module RubyPi
       # @return [Boolean]
       def done?
         @type == :done
+      end
+
+      # Returns true when a failed streaming attempt is being discarded and
+      # the same provider is about to retry from the beginning.
+      def retry_start?
+        @type == :retry_start
       end
 
       # Returns true if this is a fallback_start event, signaling that the

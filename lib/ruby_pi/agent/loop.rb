@@ -116,7 +116,10 @@ module RubyPi
           else
             # No tool calls — the LLM is done
             @emitter.emit(:turn_end, turn: @state.iteration, has_tool_calls: false)
-            return build_result(content: response.content, stop_reason: :complete)
+            return build_result(
+              content: response.content,
+              stop_reason: agent_stop_reason(response.finish_reason)
+            )
           end
         end
       rescue *PROGRAMMING_ERRORS
@@ -179,6 +182,8 @@ module RubyPi
             # it comes from the fallback provider's returned Response#content,
             # never from the failed primary's partial text.
             @emitter.emit(:provider_fallback, **event.data)
+          elsif event.retry_start?
+            @emitter.emit(:provider_retry, **event.data)
           end
         end
 
@@ -278,7 +283,12 @@ module RubyPi
                                result.value.to_s
                              end
                            else
-                             "Error: #{result.error}"
+                             # Exception messages frequently contain database
+                             # details, paths, signed URLs, tokens, or PII. The
+                             # full error remains available locally through the
+                             # Result and lifecycle event, but it must not be
+                             # copied into the next request to the LLM provider.
+                             "Error: Tool '#{tc.name}' failed. See local diagnostics."
                            end
           @state.add_message(
             role: :tool,
@@ -319,6 +329,20 @@ module RubyPi
 
         @total_usage[:input_tokens] += (usage[:prompt_tokens] || usage[:input_tokens] || 0)
         @total_usage[:output_tokens] += (usage[:completion_tokens] || usage[:output_tokens] || 0)
+      end
+
+      # Converts provider finish reasons into agent-level outcome semantics.
+      # Only an explicit normal stop is a successful completion; accepting a
+      # max-token, safety, content-filter, or unknown stop as success risks
+      # downstream publication or action on incomplete output.
+      def agent_stop_reason(finish_reason)
+        case finish_reason.to_s
+        when "stop" then :complete
+        when "max_tokens", "length" then :max_tokens
+        when "safety" then :safety
+        when "content_filter", "recitation", "prohibited_content" then :content_filter
+        else :unknown_provider_stop
+        end
       end
 
       # Triggers context compaction if a compaction strategy is configured

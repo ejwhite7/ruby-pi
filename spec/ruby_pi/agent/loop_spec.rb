@@ -105,6 +105,34 @@ RSpec.describe RubyPi::Agent::Loop do
     end
   end
 
+  describe "non-clean provider stop reasons" do
+    before { state.add_message(role: :user, content: "Write a complete answer") }
+
+    {
+      "max_tokens" => :max_tokens,
+      "safety" => :safety,
+      "content_filter" => :content_filter,
+      nil => :unknown_provider_stop
+    }.each do |finish_reason, expected_stop_reason|
+      it "does not report #{finish_reason.inspect} as success" do
+        response = RubyPi::LLM::Response.new(
+          content: "partial",
+          tool_calls: [],
+          usage: {},
+          finish_reason: finish_reason
+        )
+        allow(model).to receive(:complete).and_return(response)
+
+        result = described_class.new(state: state, emitter: emitter).run
+
+        expect(result.success?).to be(false)
+        expect(result.stop_reason).to eq(expected_stop_reason)
+        expect(result.content).to eq("partial")
+        expect(result.truncated?).to be(expected_stop_reason == :max_tokens)
+      end
+    end
+  end
+
   describe "tool call cycle" do
     let(:echo_tool) do
       RubyPi::Tools::Definition.new(
@@ -483,6 +511,35 @@ RSpec.describe RubyPi::Agent::Loop do
       # Without the rescue, JSON::GeneratorError would have aborted the run.
       # With it, the content falls back to the value's to_s.
       expect(tool_msg[:content]).to eq(now.to_s)
+    end
+  end
+
+  describe "tool failure privacy" do
+    it "keeps raw exceptions local instead of sending them to the model" do
+      state.add_message(role: :user, content: "Run the tool")
+      registry.register(
+        RubyPi::Tools::Definition.new(name: :private_failure, description: "Fails") do |_args|
+          raise "database password=super-secret"
+        end
+      )
+
+      requests = []
+      allow(model).to receive(:complete) do |messages:, **_args|
+        requests << messages
+        if requests.size == 1
+          tool_call_response([{ id: "c1", name: "private_failure", arguments: {} }])
+        else
+          stop_response(content: "handled")
+        end
+      end
+
+      result = described_class.new(state: state, emitter: emitter).run
+      local_error = result.tool_calls_made.first[:result][:error]
+      model_visible_result = requests.last.find { |message| message[:role] == :tool }[:content]
+
+      expect(local_error).to include("super-secret")
+      expect(model_visible_result).to include("See local diagnostics")
+      expect(model_visible_result).not_to include("super-secret")
     end
   end
 

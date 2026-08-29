@@ -80,7 +80,7 @@ module RubyPi
         @system_prompt = system_prompt
         @model = model
         @tools = tools
-        @messages = Array(messages).dup
+        @messages = deep_dup(Array(messages))
         @max_iterations = max_iterations
         @transform_context = transform_context
         @before_tool_call = before_tool_call
@@ -103,8 +103,8 @@ module RubyPi
       # @return [Array<Hash>] the updated messages array
       def add_message(role:, content: nil, **options)
         message = { role: role.to_sym, content: content }.merge(options)
-        @messages << message
-        @messages
+        @messages << deep_dup(message)
+        messages
       end
 
       # Returns a frozen copy of the conversation history. Callers cannot
@@ -112,7 +112,7 @@ module RubyPi
       #
       # @return [Array<Hash>] the full conversation history
       def messages
-        @messages.dup.freeze
+        deep_dup(@messages).freeze
       end
 
       # Replaces the entire conversation history. Used by compaction to swap
@@ -121,7 +121,7 @@ module RubyPi
       # @param new_messages [Array<Hash>] the replacement message array
       # @return [Array<Hash>] the new messages array
       def messages=(new_messages)
-        @messages = Array(new_messages).dup
+        @messages = deep_dup(Array(new_messages))
       end
 
       # Returns the current iteration count (number of completed think-act-observe
@@ -167,6 +167,26 @@ module RubyPi
           "iteration=#{@iteration}/#{@max_iterations} " \
           "messages=#{@messages.size} " \
           "tools=#{@tools&.size || 0}>"
+      end
+
+      private
+
+      # Copies the nested message structure so callers cannot mutate state by
+      # retaining an input reference or changing a Hash/String obtained from
+      # #messages. Message payloads are JSON-like, so recursive handling of
+      # Hash, Array, and String covers the supported shapes without attempting
+      # to duplicate arbitrary application objects.
+      def deep_dup(value)
+        case value
+        when Hash
+          value.each_with_object({}) { |(key, item), copy| copy[key] = deep_dup(item) }
+        when Array
+          value.map { |item| deep_dup(item) }
+        when String
+          value.dup
+        else
+          value
+        end
       end
     end
   end

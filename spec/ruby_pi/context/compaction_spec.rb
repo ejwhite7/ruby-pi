@@ -71,6 +71,32 @@ RSpec.describe RubyPi::Context::Compaction do
     end
   end
 
+  describe "JSON-loaded string-keyed histories" do
+    it "counts content and preserves role/content when compacting" do
+      string_messages = [
+        { "role" => "user", "content" => "old question " * 20 },
+        { "role" => "assistant", "content" => "old answer " * 20 },
+        { "role" => "user", "content" => "latest question" }
+      ]
+      allow(summary_model).to receive(:complete).and_return(
+        RubyPi::LLM::Response.new(content: "Summary", finish_reason: "stop")
+      )
+
+      compacted = described_class.new(
+        max_tokens: 10,
+        summary_model: summary_model,
+        preserve_last_n: 1
+      ).compact(string_messages, "system")
+
+      expect(compacted.size).to eq(1)
+      expect(compacted.first["role"]).to eq("user")
+      expect(compacted.first["content"]).to include("[Conversation Summary]")
+      expect(compacted.first["content"]).to include("latest question")
+
+      expect(summary_model).to have_received(:complete).once
+    end
+  end
+
   describe "#compact" do
     let(:system_prompt) { "Be helpful" }
 

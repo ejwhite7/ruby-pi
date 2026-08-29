@@ -291,7 +291,7 @@ module RubyPi
         end
 
         handle_error_response(response) unless response.success?
-        parse_response(JSON.parse(response.body))
+        parse_response(parse_json_response(response.body))
       end
 
       # Executes a streaming request to the OpenAI API, yielding events.

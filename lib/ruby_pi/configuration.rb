@@ -57,7 +57,10 @@ module RubyPi
 
     # @param value [Integer] must be a non-negative integer
     def max_retries=(value)
-      validate_numeric!(:max_retries, value)
+      unless value.is_a?(Integer) && value >= 0
+        raise ArgumentError, "max_retries must be a non-negative integer, got #{value.inspect}"
+      end
+
       @max_retries = value
     end
 
@@ -118,9 +121,9 @@ module RubyPi
     # @param value [Object] the value being assigned
     # @raise [ArgumentError] if value is not a Numeric or is negative
     def validate_numeric!(name, value)
-      return if value.is_a?(Numeric) && value >= 0
+      return if value.is_a?(Numeric) && !value.is_a?(Complex) && value.finite? && value >= 0
 
-      raise ArgumentError, "#{name} must be a non-negative number, got #{value.inspect}"
+      raise ArgumentError, "#{name} must be a finite non-negative number, got #{value.inspect}"
     end
 
     # Sets all configuration ivars to their default values. Called by both

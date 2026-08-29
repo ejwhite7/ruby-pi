@@ -31,7 +31,7 @@ RubyPi::LLM              Provider abstraction layer
   |-- Fallback            Primary/fallback provider chain
   |-- Response            Normalized completion result
   |-- ToolCall            Structured tool invocation
-  +-- StreamEvent         Streaming event (:text_delta, :tool_call_delta, :done)
+  +-- StreamEvent         Streaming event (:text_delta, :tool_call_delta, :retry_start, :fallback_start, :done)
 
 RubyPi::Tools             Tool definition and execution
   |-- Definition          Name, description, parameters, callable block
@@ -199,7 +199,7 @@ The callable receives the `Agent::State` object and can mutate it (typically app
 1. Subclass `RubyPi::Extensions::Base`
 2. Use `on_event :event_name do |data, agent| ... end` to subscribe to events
    (handlers receive the event payload hash and the agent instance)
-3. Available events: `:turn_start`, `:turn_end`, `:text_delta`, `:tool_call_delta`, `:tool_execution_start`, `:tool_execution_end`, `:agent_end`, `:error`, `:compaction`, `:provider_fallback`
+3. Available events: `:turn_start`, `:turn_end`, `:text_delta`, `:tool_call_delta`, `:tool_execution_start`, `:tool_execution_end`, `:agent_end`, `:error`, `:compaction`, `:provider_retry`, `:provider_fallback`
    Note: `:before_tool_call` and `:after_tool_call` are constructor hooks (Procs on Agent::Core), not subscribable events.
 4. Register the extension: `agent.use(MyExtension)` (pass the CLASS, not an instance)
 

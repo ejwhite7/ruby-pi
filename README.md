@@ -130,6 +130,11 @@ model.complete(messages: messages, stream: true) do |event|
     print event.data           # incremental text chunk
   when :tool_call_delta
     handle_fragment(event.data) # partial tool call JSON
+  when :retry_start
+    # A transient failure occurred after streaming may have begun. Discard
+    # the previous attempt before the provider retries from the beginning.
+    # Payload includes: { provider:, attempt:, partial_output:, partial_chars: }
+    clear_partial_output
   when :fallback_start
     # Only emitted by RubyPi::LLM::Fallback when the primary provider
     # fails mid-stream. Discard any partial output rendered from the
@@ -142,11 +147,11 @@ model.complete(messages: messages, stream: true) do |event|
 end
 ```
 
-When using `RubyPi::Agent`, the loop translates a `:fallback_start` stream
-event into an agent-level `:provider_fallback` event you can subscribe to
-with `agent.on(:provider_fallback) { |e| ... }`. The agent also discards
-any partial text it accumulated from the failed primary so the recorded
-response reflects only the fallback's output.
+When using `RubyPi::Agent`, the loop translates `:retry_start` and
+`:fallback_start` into agent-level `:provider_retry` and `:provider_fallback`
+events. Subscribe to both to clear consumer-rendered partial output before a
+fresh response begins. The recorded assistant response always comes from the
+successful final attempt.
 
 #### Response & ToolCall
 
@@ -154,7 +159,7 @@ response reflects only the fallback's output.
 |---|---|
 | `RubyPi::LLM::Response` | `content`, `tool_calls`, `usage`, `finish_reason`, `tool_calls?` |
 | `RubyPi::LLM::ToolCall` | `id`, `name`, `arguments` |
-| `RubyPi::LLM::StreamEvent` | `type`, `data`, `text_delta?`, `tool_call_delta?`, `done?` |
+| `RubyPi::LLM::StreamEvent` | `type`, `data`, `text_delta?`, `tool_call_delta?`, `retry_start?`, `fallback_start?`, `done?` |
 
 #### Fallback
 
@@ -306,6 +311,8 @@ Subscribe to lifecycle events for logging, monitoring, or custom behavior:
 agent.on(:turn_start)          { |e| puts "Turn #{e[:turn]} starting" }
 agent.on(:turn_end)            { |e| puts "Turn #{e[:turn]} ended" }
 agent.on(:text_delta)          { |e| print e[:content] }
+agent.on(:provider_retry)      { |_e| clear_partial_output }
+agent.on(:provider_fallback)   { |_e| clear_partial_output }
 agent.on(:tool_execution_start){ |e| puts "Calling #{e[:tool_name]}" }
 agent.on(:tool_execution_end)  { |e| puts "#{e[:tool_name]} => #{e[:result].value}" }
 # Note: before_tool_call and after_tool_call are constructor hooks (Procs),

@@ -111,6 +111,29 @@ RSpec.describe RubyPi::Agent::State do
       expect(msgs.size).to eq(1) # frozen copy from before second add
       expect(state.messages.size).to eq(2)
     end
+
+    it "does not expose nested message mutations" do
+      content = "Hello"
+      initial = [{ role: :user, content: content, metadata: { tags: ["safe"] } }]
+      s = described_class.new(system_prompt: "test", model: model, messages: initial)
+
+      initial.first[:content] = "changed"
+      copy = s.messages
+      copy.first[:content] << " tampered"
+      copy.first[:metadata][:tags] << "tampered"
+
+      expect(s.messages.first).to eq(
+        role: :user,
+        content: "Hello",
+        metadata: { tags: ["safe"] }
+      )
+    end
+
+    it "does not return the mutable internal array from add_message" do
+      returned = state.add_message(role: :user, content: "Hello")
+      expect { returned << { role: :user, content: "tampered" } }.to raise_error(FrozenError)
+      expect(state.messages.size).to eq(1)
+    end
   end
 
   describe "#messages=" do
@@ -119,6 +142,15 @@ RSpec.describe RubyPi::Agent::State do
       state.messages = [{ role: :system, content: "summary" }]
       expect(state.messages.size).to eq(1)
       expect(state.messages.first[:role]).to eq(:system)
+    end
+
+
+    it "copies nested values from the replacement history" do
+      replacement = [{ role: :user, content: "safe" }]
+      state.messages = replacement
+      replacement.first[:content] = "changed"
+
+      expect(state.messages.first[:content]).to eq("safe")
     end
   end
 

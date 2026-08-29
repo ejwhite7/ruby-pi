@@ -44,6 +44,28 @@ RSpec.describe RubyPi::Agent::Result do
       expect(result.tool_calls_made).to be_frozen
     end
 
+
+    it "deeply freezes copied result data" do
+      expect(result.content).to be_frozen
+      expect(result.messages.first).to be_frozen
+      expect(result.messages.first[:content]).to be_frozen
+      expect(result.tool_calls_made.first[:arguments]).to be_frozen
+      expect(result.usage).to be_frozen
+
+      expect { result.messages.first[:content] << " changed" }.to raise_error(FrozenError)
+      expect { result.tool_calls_made.first[:arguments][:q] = "changed" }.to raise_error(FrozenError)
+      expect { result.usage[:input_tokens] = 999 }.to raise_error(FrozenError)
+    end
+
+    it "does not change when constructor inputs are mutated later" do
+      result
+      messages.first[:content] = "changed"
+      tool_calls.first[:arguments][:q] = "changed"
+
+      expect(result.messages.first[:content]).to eq("Hi")
+      expect(result.tool_calls_made.first[:arguments][:q]).to eq("test")
+    end
+
     it "returns usage data" do
       expect(result.usage[:input_tokens]).to eq(100)
       expect(result.usage[:output_tokens]).to eq(50)

@@ -95,7 +95,7 @@ module RubyPi
         # it is already in droppable, so the pair stays together there — there
         # is no mirror case to handle (once a tool result is moved across, its
         # assistant is never left stranded on the preserved side).
-        while preserved.first && preserved.first[:role] == :tool
+        while preserved.first && message_value(preserved.first, :role).to_s == "tool"
           droppable << preserved.shift
         end
 
@@ -139,9 +139,10 @@ module RubyPi
         summary_text = "[Conversation Summary]\n#{summary}"
         first_preserved = preserved.first
 
-        if first_preserved && first_preserved[:role] == :user
+        if first_preserved && message_value(first_preserved, :role).to_s == "user"
           merged = first_preserved.dup
-          merged[:content] = "#{summary_text}\n\n#{first_preserved[:content]}"
+          content_key = first_preserved.key?(:content) ? :content : "content"
+          merged[content_key] = "#{summary_text}\n\n#{message_value(first_preserved, :content)}"
           [merged] + preserved.drop(1)
         else
           [{ role: :user, content: summary_text }] + preserved
@@ -158,7 +159,7 @@ module RubyPi
         total_chars = system_prompt.to_s.length
 
         messages.each do |msg|
-          total_chars += msg[:content].to_s.length
+          total_chars += message_value(msg, :content).to_s.length
           # Account for role and structural overhead (~10 tokens per message)
           total_chars += 40
         end
@@ -199,13 +200,19 @@ module RubyPi
       # @return [String] formatted prompt for summarization
       def build_summary_prompt(messages)
         transcript = messages.map do |msg|
-          role = msg[:role].to_s.capitalize
-          content = msg[:content].to_s
+          role = message_value(msg, :role).to_s.capitalize
+          content = message_value(msg, :content).to_s
           "#{role}: #{content}"
         end.join("\n\n")
 
         "Summarize the following conversation, preserving all key facts, " \
           "decisions, and tool call results:\n\n#{transcript}"
+      end
+
+      # Reads normalized symbol-keyed messages and histories loaded from JSON,
+      # whose top-level keys are strings.
+      def message_value(message, key)
+        message[key] || message[key.to_s]
       end
     end
   end

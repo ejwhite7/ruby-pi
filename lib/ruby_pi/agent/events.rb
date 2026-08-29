@@ -26,6 +26,8 @@ module RubyPi
     #                           to backup mid-stream. Subscribers should
     #                           discard any partial text_delta output that
     #                           arrived before this event.
+    # - :provider_retry       — A provider discarded a failed streaming
+    #                           attempt and is retrying from the beginning.
     EVENTS = %i[
       text_delta
       tool_call_delta
@@ -36,6 +38,7 @@ module RubyPi
       agent_end
       error
       compaction
+      provider_retry
       provider_fallback
     ].freeze
 

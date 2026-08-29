@@ -158,7 +158,13 @@ module RubyPi
         # truncate what they already rendered.
         partial_chars = 0
         counting_block = proc do |event|
-          partial_chars += event.data.to_s.length if event.text_delta?
+          if event.retry_start?
+            # The provider tells consumers to discard its previous attempt,
+            # so only count text from the current attempt for a later fallback.
+            partial_chars = 0
+          elsif event.text_delta?
+            partial_chars += event.data.to_s.length
+          end
           block.call(event)
         end
 

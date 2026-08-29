@@ -44,8 +44,17 @@ RSpec.describe "Review round 6 fixes" do
       expect(delay).to be_between(0, RubyPi.configuration.retry_max_delay)
     end
 
-    it "falls back to backoff when Retry-After was an HTTP-date (parses to 0.0)" do
-      error = RubyPi::RateLimitError.new("rate limited", retry_after: 0.0)
+    it "parses a future HTTP-date Retry-After value" do
+      future = Time.now + 30
+      delay = provider.send(:parse_retry_after, future.httpdate)
+      expect(delay).to be_between(28.0, 30.0)
+    end
+
+    it "falls back to backoff for invalid or expired Retry-After values" do
+      expect(provider.send(:parse_retry_after, "not-a-date")).to be_nil
+      expect(provider.send(:parse_retry_after, (Time.now - 30).httpdate)).to be_nil
+
+      error = RubyPi::RateLimitError.new("rate limited", retry_after: nil)
       expect(provider).to receive(:calculate_backoff).with(2).and_return(0.01)
       expect(provider.send(:retry_delay_for, error, 2)).to eq(0.01)
     end
